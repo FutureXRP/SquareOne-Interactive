@@ -2,7 +2,7 @@
 import { agreementMatchesTime } from '@/lib/rental-agreement'
 import { tulsaInstant } from '@/lib/tulsa-time'
 import Link from 'next/link'
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PageHero, HeroStat } from '@/components/admin/PageHero'
 import { card, INK, SUB, FAINT, LINE, BLUE, GREEN, GOLD, RED } from '@/lib/theme'
 import { formatCents, formatHour } from '@/lib/format'
@@ -62,6 +62,16 @@ export default function AdminBookingsPage() {
   const [showNew, setShowNew] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [payingId, setPayingId] = useState<string | null>(null)
+  // Where that panel opened: under the row in the list, or in the unpaid
+  // list at the top — it opens where it was clicked, never somewhere else.
+  const [payingFrom, setPayingFrom] = useState<'list' | 'queue'>('list')
+  // Keep a clicked row where it is on screen while panels above it open
+  // or close (otherwise the page lurches and staff lose their place).
+  const anchorRef = useRef<{ id: string; top: number } | null>(null)
+  const holdPlace = (id: string) => {
+    const el = document.getElementById(`bk-${id}`)
+    anchorRef.current = el ? { id, top: el.getBoundingClientRect().top } : null
+  }
   const [payAmount, setPayAmount] = useState('') // blank = the whole balance
   const [conflictMsg, setConflictMsg] = useState(false)
   const [addonConflictMsg, setAddonConflictMsg] = useState(false)
@@ -116,6 +126,14 @@ export default function AdminBookingsPage() {
     // under whatever staff are typing.
     setScrollToId(null)
   }, [scrollToId, bookings])
+
+  useLayoutEffect(() => {
+    const a = anchorRef.current
+    if (!a) return
+    anchorRef.current = null
+    const el = document.getElementById(`bk-${a.id}`)
+    if (el) window.scrollBy(0, el.getBoundingClientRect().top - a.top)
+  }, [payingId, editingId, payingFrom])
 
   // New-booking form state
   const [nbClient, setNbClient] = useState('')
@@ -353,6 +371,102 @@ export default function AdminBookingsPage() {
     return parts.join(' · ') || 'nothing booked'
   }
 
+  // The Take payment panel — under a booking's row in the list, or right
+  // under its line in the unpaid list at the top (so nothing jumps).
+  const payPanel = (b: StaffBooking) => {
+    if (!me) return null
+              // Take the whole balance, the deposit, or any amount typed.
+              const remaining = b.priceCents - b.paidCents
+              const depositDue = b.depositCents && b.depositCents > 0
+                ? Math.min(Math.max(b.depositCents - b.paidCents, 0), remaining)
+                : 0
+              const typed = payAmount.trim() === '' ? null : dollarsToCents(payAmount)
+              const amount = Math.min(typed ?? remaining, remaining)
+              const leftAfter = remaining - amount
+              return (
+                <div style={{ padding: '4px 18px 16px 39px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 9 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>Collect</span>
+                    <input
+                      className="sq-input"
+                      style={{ width: 108, padding: '7px 10px', fontSize: 12.5, textAlign: 'right' }}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      name="collect-amount"
+                      placeholder={(remaining / 100).toFixed(2)}
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                    />
+                    {depositDue > 0 && depositDue < remaining && (
+                      <button className="sq-btn sq-btn-ghost" style={{ padding: '6px 12px', fontSize: 11.5 }}
+                        onClick={() => setPayAmount((depositDue / 100).toFixed(2))}>
+                        Deposit {formatCents(depositDue)}
+                      </button>
+                    )}
+                    <button className="sq-btn sq-btn-ghost" style={{ padding: '6px 12px', fontSize: 11.5 }}
+                      onClick={() => setPayAmount((remaining / 100).toFixed(2))}>
+                      Full {formatCents(remaining)}
+                    </button>
+                  </div>
+                  <PayButtons disabled={busyWrite || amount <= 0} onPick={async (m) => {
+                    // Card = the customer pays on the secure page, so the
+                    // charge is real and Stripe's records match ours.
+                    // Cash/Cash App = money changed hands here, record it.
+                    if (m === 'stripe') {
+                      const url = bookingPayUrl(b)
+                      if (url) window.open(url, '_blank', 'noopener')
+                      else window.alert('Run migration 0037 to turn on card payment links.')
+                      return
+                    }
+                    // "Card (offline)" is for card money that already moved
+                    // on other rails (the old terminal, pre-Stripe) — it
+                    // records, it never charges. Make sure nobody reaches
+                    // for it instead of a real Stripe charge.
+                    if (m === 'card' && !window.confirm(
+                      'Card (offline) RECORDS a card payment that was already collected outside Stripe — the old terminal, or before the Stripe switchover. It does NOT charge anything. To actually charge a card, use Card (Stripe). Record it?',
+                    )) return
+                    setBusyWrite(true)
+                    const recorded = await recordPayment(b, m, me.id, amount)
+                    setBusyWrite(false)
+                    if (!recorded) {
+                      window.alert(m === 'card'
+                        ? 'Could not record it — Card (offline) needs migration 0052_offline_card.sql run in Supabase first.'
+                        : 'Could not record the payment — try again.')
+                      return
+                    }
+                    setPayingId(null)
+                    setPayAmount('')
+                  }} />
+                  <p style={{ fontSize: 11.5, color: leftAfter > 0 ? GOLD : SUB, margin: '8px 0 0', lineHeight: 1.5 }}>
+                    {amount <= 0
+                      ? 'Enter an amount to collect.'
+                      : leftAfter > 0
+                        ? (b.depositCents && b.paidCents + amount < b.depositCents
+                          ? `Taking ${formatCents(amount)} — that's below the ${formatCents(b.depositCents)} deposit, so the booking isn't secured yet (${formatCents(leftAfter)} still due).`
+                          : `Taking ${formatCents(amount)} as a deposit — ${formatCents(leftAfter)} still due, and the booking is secured.`)
+                        : `Taking ${formatCents(amount)} — paid in full.`}
+                  </p>
+                  <p style={{ fontSize: 11.5, color: FAINT, margin: '4px 0 0', lineHeight: 1.5 }}>
+                    Card opens the booking&rsquo;s secure payment page — have them pay there (it&rsquo;s the same
+                    link as in their email), and it records itself the moment Stripe confirms. Cash, Cash App,
+                    and checks record here directly — record a check only once it&rsquo;s physically in hand.
+                  </p>
+                  {/* Charge without the customer's device: their saved card,
+                      or a number read over the phone into Stripe's own field. */}
+                  {/* Charges EXACTLY the amount typed in Collect — blank charges
+                      nothing (never "the whole balance"), and it asks first. */}
+                  <ChargeCard
+                    bookingId={b.id}
+                    amountCents={typed ?? 0}
+                    amountLabel={formatCents(typed ?? 0)}
+                    who={`${b.client} (${b.code})`}
+                    card={b.card ? `${b.card.brand.replace(/^./, (c) => c.toUpperCase())} ending ${b.card.last4}` : null}
+                    onPaid={() => { setPayingId(null); setPayAmount('') }}
+                  />
+                </div>
+              )
+  }
+
   // One day's rows. Extracted so Today, Upcoming and Earlier can each
   // render the same list without duplicating it three times.
   const renderDay = (list: StaffBooking[]) => (
@@ -445,7 +559,9 @@ export default function AdminBookingsPage() {
                   )}
                   {b.paidCents < b.priceCents && b.priceCents > 0 && (
                     <button className="sq-btn sq-btn-primary" style={{ padding: '5px 12px', fontSize: 11.5 }} onClick={() => {
-                      setPayingId(isPaying ? null : b.id)
+                      holdPlace(b.id)
+                      setPayingFrom('list')
+                      setPayingId(isPaying && payingFrom === 'list' ? null : b.id)
                       setEditingId(null)
                       // Open on the deposit when the room asks for one.
                       const due = b.depositCents && b.depositCents > 0
@@ -454,7 +570,7 @@ export default function AdminBookingsPage() {
                       setPayAmount(due > 0 && due < b.priceCents - b.paidCents ? (due / 100).toFixed(2) : '')
                     }}>{b.paidCents > 0 ? 'Take balance' : 'Take payment'}</button>
                   )}
-                  <button className="sq-btn sq-btn-ghost" style={{ padding: '5px 12px', fontSize: 11.5 }} onClick={() => { setEditingId(isEditing ? null : b.id); setPayingId(null) }}>{isEditing ? 'Close' : 'Edit'}</button>
+                  <button className="sq-btn sq-btn-ghost" style={{ padding: '5px 12px', fontSize: 11.5 }} onClick={() => { holdPlace(b.id); setEditingId(isEditing ? null : b.id); setPayingId(null) }}>{isEditing ? 'Close' : 'Edit'}</button>
                 </span>
               )}
               {b.status === 'canceled' && canBook && !b.leadBookingId && (
@@ -474,95 +590,7 @@ export default function AdminBookingsPage() {
               )}
             </div>
 
-            {isPaying && me && (() => {
-              // Take the whole balance, the deposit, or any amount typed.
-              const remaining = b.priceCents - b.paidCents
-              const depositDue = b.depositCents && b.depositCents > 0
-                ? Math.min(Math.max(b.depositCents - b.paidCents, 0), remaining)
-                : 0
-              const typed = payAmount.trim() === '' ? null : dollarsToCents(payAmount)
-              const amount = Math.min(typed ?? remaining, remaining)
-              const leftAfter = remaining - amount
-              return (
-                <div style={{ padding: '4px 18px 16px 39px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 9 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>Collect</span>
-                    <input
-                      className="sq-input"
-                      style={{ width: 108, padding: '7px 10px', fontSize: 12.5, textAlign: 'right' }}
-                      inputMode="decimal"
-                      autoComplete="off"
-                      name="collect-amount"
-                      placeholder={(remaining / 100).toFixed(2)}
-                      value={payAmount}
-                      onChange={(e) => setPayAmount(e.target.value)}
-                    />
-                    {depositDue > 0 && depositDue < remaining && (
-                      <button className="sq-btn sq-btn-ghost" style={{ padding: '6px 12px', fontSize: 11.5 }}
-                        onClick={() => setPayAmount((depositDue / 100).toFixed(2))}>
-                        Deposit {formatCents(depositDue)}
-                      </button>
-                    )}
-                    <button className="sq-btn sq-btn-ghost" style={{ padding: '6px 12px', fontSize: 11.5 }}
-                      onClick={() => setPayAmount((remaining / 100).toFixed(2))}>
-                      Full {formatCents(remaining)}
-                    </button>
-                  </div>
-                  <PayButtons disabled={busyWrite || amount <= 0} onPick={async (m) => {
-                    // Card = the customer pays on the secure page, so the
-                    // charge is real and Stripe's records match ours.
-                    // Cash/Cash App = money changed hands here, record it.
-                    if (m === 'stripe') {
-                      const url = bookingPayUrl(b)
-                      if (url) window.open(url, '_blank', 'noopener')
-                      else window.alert('Run migration 0037 to turn on card payment links.')
-                      return
-                    }
-                    // "Card (offline)" is for card money that already moved
-                    // on other rails (the old terminal, pre-Stripe) — it
-                    // records, it never charges. Make sure nobody reaches
-                    // for it instead of a real Stripe charge.
-                    if (m === 'card' && !window.confirm(
-                      'Card (offline) RECORDS a card payment that was already collected outside Stripe — the old terminal, or before the Stripe switchover. It does NOT charge anything. To actually charge a card, use Card (Stripe). Record it?',
-                    )) return
-                    setBusyWrite(true)
-                    const recorded = await recordPayment(b, m, me.id, amount)
-                    setBusyWrite(false)
-                    if (!recorded) {
-                      window.alert(m === 'card'
-                        ? 'Could not record it — Card (offline) needs migration 0052_offline_card.sql run in Supabase first.'
-                        : 'Could not record the payment — try again.')
-                      return
-                    }
-                    setPayingId(null)
-                    setPayAmount('')
-                  }} />
-                  <p style={{ fontSize: 11.5, color: leftAfter > 0 ? GOLD : SUB, margin: '8px 0 0', lineHeight: 1.5 }}>
-                    {amount <= 0
-                      ? 'Enter an amount to collect.'
-                      : leftAfter > 0
-                        ? (b.depositCents && b.paidCents + amount < b.depositCents
-                          ? `Taking ${formatCents(amount)} — that's below the ${formatCents(b.depositCents)} deposit, so the booking isn't secured yet (${formatCents(leftAfter)} still due).`
-                          : `Taking ${formatCents(amount)} as a deposit — ${formatCents(leftAfter)} still due, and the booking is secured.`)
-                        : `Taking ${formatCents(amount)} — paid in full.`}
-                  </p>
-                  <p style={{ fontSize: 11.5, color: FAINT, margin: '4px 0 0', lineHeight: 1.5 }}>
-                    Card opens the booking&rsquo;s secure payment page — have them pay there (it&rsquo;s the same
-                    link as in their email), and it records itself the moment Stripe confirms. Cash, Cash App,
-                    and checks record here directly — record a check only once it&rsquo;s physically in hand.
-                  </p>
-                  {/* Charge without the customer's device: their saved card,
-                      or a number read over the phone into Stripe's own field. */}
-                  <ChargeCard
-                    bookingId={b.id}
-                    which={depositDue > 0 && amount === depositDue && amount < remaining ? 'deposit' : 'balance'}
-                    amountLabel={depositDue > 0 && amount === depositDue && amount < remaining
-                      ? `the ${formatCents(depositDue)} deposit` : `the ${formatCents(remaining)} balance`}
-                    onPaid={() => { setPayingId(null); setPayAmount('') }}
-                  />
-                </div>
-              )
-            })()}
+            {isPaying && payingFrom === 'list' && payPanel(b)}
 
             {isEditing && (
               <div style={{ padding: '4px 18px 16px 39px' }}>
@@ -1196,7 +1224,8 @@ export default function AdminBookingsPage() {
             const owed = b.priceCents - b.paidCents
             const depositMet = b.depositCents != null && b.depositCents > 0 && b.paidCents >= b.depositCents
             return (
-              <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 20px', borderBottom: i < Math.min(unpaid.length, 15) - 1 ? `1px solid ${LINE}` : 'none', flexWrap: 'wrap' }}>
+              <Fragment key={b.id}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 20px', borderBottom: i < Math.min(unpaid.length, 15) - 1 ? `1px solid ${LINE}` : 'none', flexWrap: 'wrap' }}>
                 {/* Click the row to jump to the booking in the list below,
                     details open; Collect still opens the payment panel. */}
                 <div role="button" tabIndex={0} title="Jump to this booking below"
@@ -1213,10 +1242,23 @@ export default function AdminBookingsPage() {
                   {formatCents(owed)} due
                 </span>
                 <button className="sq-btn sq-btn-primary" style={{ padding: '6px 14px', fontSize: 11.5 }}
-                  onClick={() => { setPayingId(b.id); setEditingId(null); setPayAmount(''); setScrollToId(b.id) }}>
-                  Collect
+                  onClick={() => {
+                    // Opens right here — no jumping down the page.
+                    const open = payingId === b.id && payingFrom === 'queue'
+                    setPayingFrom('queue')
+                    setPayingId(open ? null : b.id)
+                    const due = b.depositCents && b.depositCents > 0
+                      ? Math.min(Math.max(b.depositCents - b.paidCents, 0), b.priceCents - b.paidCents)
+                      : 0
+                    setPayAmount(due > 0 && due < b.priceCents - b.paidCents ? (due / 100).toFixed(2) : '')
+                  }}>
+                  {payingId === b.id && payingFrom === 'queue' ? 'Close' : 'Collect'}
                 </button>
               </div>
+              {payingId === b.id && payingFrom === 'queue' && (
+                <div style={{ borderBottom: `1px solid ${LINE}`, background: '#fbfcfe' }}>{payPanel(b)}</div>
+              )}
+              </Fragment>
             )
           })}
           {unpaid.length > 15 && (

@@ -1,4 +1,5 @@
 import { serviceDb } from '@/lib/server/billing'
+import { netPaid } from '@/lib/paid'
 
 // Resolving a booking's pay link. Kept out of the route file because a
 // Next.js route handler may only export HTTP verbs, and both the route and
@@ -28,9 +29,9 @@ interface Row {
 }
 
 const COL_SETS = [
-  'id, code, title, during, price_cents, status, account_id, deposit_cents, approved_at, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, during, price_cents, status, account_id, deposit_cents, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status)',
+  'id, code, title, during, price_cents, status, account_id, deposit_cents, approved_at, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, during, price_cents, status, account_id, deposit_cents, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
 ]
 
 function fmt(d: Date, opts: Intl.DateTimeFormatOptions): string {
@@ -59,7 +60,7 @@ export async function bookingForToken(token: string): Promise<{ row: Row; target
   }
   if (!row) return null
 
-  const paid = (row.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  const paid = netPaid(row.payments ?? [])
   const balance = Math.max(0, row.price_cents - paid)
   const depositDue = row.deposit_cents && row.deposit_cents > 0 ? Math.max(0, row.deposit_cents - paid) : 0
   const m = /^[[(]"?([^",]+)"?\s*,\s*"?([^")\]]+)"?[)\]]$/.exec(row.during)

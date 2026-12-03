@@ -1,4 +1,5 @@
 import { serviceDb } from '@/lib/server/billing'
+import { netPaid } from '@/lib/paid'
 import type { BookingFacts } from '@/lib/server/emails'
 import { waiversDueForBooking } from '@/lib/server/booking-waivers'
 import { bookingDoc } from '@/lib/server/booking-card'
@@ -35,17 +36,17 @@ export interface BookingRecord {
 }
 
 const COL_SETS = [
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, hold_expires_at, hold_warned_at, addon_ids, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, hold_expires_at, hold_warned_at, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, note, facilities:facility_id(name), payments(amount_cents, status)',
-  'id, code, title, client_name, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status)',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, hold_expires_at, hold_warned_at, addon_ids, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, hold_expires_at, hold_warned_at, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, card_last4, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, contact_phone, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), setup_min, cleanup_min, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, canceled_via, canceled_by_staff:canceled_by(name), facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, pay_token, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, approved_at, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, contact_email, note, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, deposit_cents, note, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, client_name, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))',
 ]
 
 // The address we write to: the booking's own contact email first (walk-ins
@@ -116,7 +117,7 @@ export async function bookingFactsAny(bookingId: string):
   // need for arrive-by and stay-until times.
   const setupMin = b.setup_min ?? 0
   const cleanupMin = b.cleanup_min ?? 0
-  const paid = b.payments.filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  const paid = netPaid(b.payments)
   // Waivers still owed (0054) — only worth a lookup while it's live.
   const waiversDue = b.status === 'hold' || b.status === 'confirmed' ? (await waiversDueForBooking(b.id)).length : 0
   // Extras from what's actually booked (addon_ids); the old "Add-ons:"

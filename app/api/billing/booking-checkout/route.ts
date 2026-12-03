@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { netPaid } from '@/lib/paid'
 import { stripe, stripeConfigured, getCaller, ensureCustomer, siteUrl, serviceDb } from '@/lib/server/billing'
 import { waiversDueForBooking, WAIVER_FIRST_MESSAGE } from '@/lib/server/booking-waivers'
 
@@ -22,8 +23,8 @@ interface BookingRow {
 }
 
 const COL_SETS = [
-  'id, code, title, price_cents, status, account_id, deposit_cents, payments(amount_cents, status)',
-  'id, code, title, price_cents, status, account_id, payments(amount_cents, status)',
+  'id, code, title, price_cents, status, account_id, deposit_cents, payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, price_cents, status, account_id, payments(amount_cents, status, refunds(amount_cents))',
 ]
 
 export async function POST(req: Request) {
@@ -47,7 +48,7 @@ export async function POST(req: Request) {
     if (b.account_id !== caller.accountId) return NextResponse.json({ error: 'forbidden' }, { status: 403 })
     if (b.status === 'canceled') return NextResponse.json({ error: 'canceled' }, { status: 409 })
 
-    const paid = (b.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+    const paid = netPaid(b.payments ?? [])
     const balance = Math.max(0, b.price_cents - paid)
     if (balance <= 0) return NextResponse.json({ error: 'already_paid' }, { status: 409 })
     // Waivers first, payment second — the same rule as the pay link.

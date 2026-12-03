@@ -1,4 +1,5 @@
 import type Stripe from 'stripe'
+import { netPaid } from '@/lib/paid'
 import { stripe, serviceDb } from '@/lib/server/billing'
 import type { AgreementAnswers, AgreementSnapshot } from '@/lib/rental-agreement'
 import { submitAwaitingRequest } from '@/lib/server/card-gate'
@@ -54,7 +55,7 @@ interface Row {
   payments: { amount_cents: number; status: string }[]
 }
 
-const BASE = 'id, org_id, code, title, client_name, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status)'
+const BASE = 'id, org_id, code, title, client_name, during, price_cents, status, account_id, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))'
 const COL_SETS = [
   `awaiting_card_since, deposit_cents, contact_email, contact_phone, setup_min, cleanup_min, addon_ids, card_customer_id, card_pm_id, card_brand, card_last4, ${BASE}`,
   `deposit_cents, contact_email, contact_phone, setup_min, cleanup_min, addon_ids, card_customer_id, card_pm_id, card_brand, card_last4, ${BASE}`,
@@ -81,7 +82,7 @@ export async function bookingDoc(bookingId: string): Promise<BookingDoc | null> 
   const to = m ? new Date(m[2]) : null
   const setupMin = row.setup_min ?? 60 // the agreement's default: arrive up to 1 hour early
   const cleanupMin = row.cleanup_min ?? 30 // and out within 30 minutes
-  const paid = (row.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  const paid = netPaid(row.payments ?? [])
 
   // The renter's phone: the booking's own, else the account's primary.
   let phone = row.contact_phone?.trim() || ''

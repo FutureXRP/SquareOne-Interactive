@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { netPaid } from '@/lib/paid'
 import { createClient } from '@supabase/supabase-js'
 import { serviceDb, sendAndLog } from '@/lib/server/billing'
 import {
@@ -191,7 +192,7 @@ export async function POST(req: Request) {
     if (kind === 'payment.receipt') {
       const { data } = await serviceDb()
         .from('payments')
-        .select('code, amount_cents, method, memo, account_id, booking_id, bookings:booking_id(client_name, price_cents, contact_email, payments(amount_cents, status))')
+        .select('code, amount_cents, method, memo, account_id, booking_id, bookings:booking_id(client_name, price_cents, contact_email, payments(amount_cents, status, refunds(amount_cents)))')
         .eq('id', id)
         .maybeSingle()
       if (!data) return NextResponse.json({ ok: true, skipped: 'not_found' })
@@ -202,7 +203,7 @@ export async function POST(req: Request) {
       }
       const to = await recipientFor(p.account_id, p.bookings?.contact_email ?? null)
       if (!to) return NextResponse.json({ ok: true, skipped: 'no_email' })
-      const paidAll = (p.bookings?.payments ?? []).filter((x) => x.status === 'paid').reduce((n, x) => n + x.amount_cents, 0)
+      const paidAll = netPaid(p.bookings?.payments ?? [])
       const balance = p.bookings ? Math.max(0, p.bookings.price_cents - paidAll) : 0
       await sendAndLog('payment.receipt', to.email, paymentReceipt({
         name: to.name || p.bookings?.client_name || 'there',

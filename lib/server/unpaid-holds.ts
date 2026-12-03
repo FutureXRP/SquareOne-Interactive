@@ -1,4 +1,5 @@
 import { serviceDb, sendAndLog, alertRecipients } from '@/lib/server/billing'
+import { netPaid } from '@/lib/paid'
 import { withinDepositWindow, isSecured } from '@/lib/payment-policy'
 import { bookingFactsAny, deadlinePhrase } from '@/lib/server/booking-facts'
 import { emailForStaffUser } from '@/lib/server/event-facts'
@@ -45,7 +46,7 @@ function startOf(during: string): Date | null {
 }
 
 function paidOn(r: { payments: { amount_cents: number; status: string }[] }): number {
-  return (r.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  return netPaid(r.payments ?? [])
 }
 
 // 24 hours from now — or the event's start, if that comes sooner.
@@ -97,7 +98,7 @@ export async function adminRecipients(exclude?: string | null): Promise<string[]
 export async function startHoldClock(bookingId: string, now = Date.now()): Promise<string | null> {
   const db = serviceDb()
   const { data, error } = await db.from('bookings')
-    .select('id, during, price_cents, deposit_cents, status, hold_warned_at, payments(amount_cents, status)')
+    .select('id, during, price_cents, deposit_cents, status, hold_warned_at, payments(amount_cents, status, refunds(amount_cents))')
     .eq('id', bookingId).maybeSingle()
   if (error || !data) return null // 42703 before 0054
   const r = data as unknown as Pick<HoldRow, 'id' | 'during' | 'price_cents' | 'deposit_cents' | 'status' | 'hold_warned_at' | 'payments'>
@@ -149,7 +150,7 @@ async function hasPendingClaim(bookingId: string): Promise<boolean> {
 // the admins once.
 export async function runUnpaidHolds(now = Date.now()): Promise<{ warned: number; released: number; kept: number } | null> {
   const db = serviceDb()
-  const COLS = 'id, code, client_name, during, price_cents, deposit_cents, status, approved_at, hold_expires_at, hold_warned_at, deposit_overdue_at, note, facilities:facility_id(name), payments(amount_cents, status)'
+  const COLS = 'id, code, client_name, during, price_cents, deposit_cents, status, approved_at, hold_expires_at, hold_warned_at, deposit_overdue_at, note, facilities:facility_id(name), payments(amount_cents, status, refunds(amount_cents))'
   // A request still waiting on its card (0064) was never sent — no deposit
   // clock until it is.
   let res = await db.from('bookings').select(COLS).eq('status', 'hold').is('awaiting_card_since', null).limit(500)

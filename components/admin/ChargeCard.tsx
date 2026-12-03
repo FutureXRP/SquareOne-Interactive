@@ -52,12 +52,20 @@ async function authedPost(path: string, body: unknown): Promise<{ ok: boolean; s
   return { ok: res.ok, status: res.status, json }
 }
 
-export function ChargeCard({ bookingId, amountLabel, which, onPaid }: {
+export function ChargeCard({ bookingId, amountCents, amountLabel, who, card, onPaid }: {
   bookingId: string
-  amountLabel: string // "the $105.00 balance"
-  which: 'deposit' | 'balance'
+  // EXACTLY what will be charged — the amount typed in Collect. Nothing
+  // is ever charged without one, and never a default.
+  amountCents: number
+  amountLabel: string // "$50.00"
+  who: string // "Bailey Holloway (BK-4658)"
+  card?: string | null // "Visa ending 4242"
   onPaid: () => void
 }) {
+  // One key per charge attempt: a double click (or a retry after a slow
+  // network) can never charge twice.
+  const requestKey = useRef(Math.random().toString(36).slice(2) + Date.now().toString(36))
+  const valid = Number.isFinite(amountCents) && amountCents >= 50
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
@@ -72,6 +80,16 @@ export function ChargeCard({ bookingId, amountLabel, which, onPaid }: {
       setPubKey(j.publishableKey ?? null)
     }).catch(() => {})
   }, [])
+
+  // The phone-order form was opened for one amount. If the amount changes,
+  // close it, so it can never charge the old figure.
+  const openedFor = useRef<number | null>(null)
+  useEffect(() => {
+    if (manual && openedFor.current !== null && openedFor.current !== amountCents) {
+      setManual(null)
+      setError('The amount changed — open the card form again to charge the new amount.')
+    }
+  }, [amountCents, manual])
 
   // Mount the Stripe card field once the manual form opens.
   useEffect(() => {
@@ -89,13 +107,18 @@ export function ChargeCard({ bookingId, amountLabel, which, onPaid }: {
   }, [manual, pubKey])
 
   const chargeSaved = async () => {
-    if (busy) return
+    if (busy || !valid) return
+    if (!window.confirm(
+      `Charge ${amountLabel} to ${card ?? 'the card on file'} for ${who}?\n\n`
+      + `This takes ${amountLabel} from their card right now. Only do this with the customer's permission.`,
+    )) return
     setBusy(true); setError(null)
-    const res = await authedPost('/api/billing/charge-card', { bookingId, which, mode: 'saved' })
+    const res = await authedPost('/api/billing/charge-card', { bookingId, amountCents, requestKey: requestKey.current, mode: 'saved' })
     setBusy(false)
     if (res.ok) {
       const last4 = res.json.last4 as string | null
-      setDone(`Charged ${amountLabel}${last4 ? ` to the card ending ${last4}` : ''}. Receipt is on its way.`)
+      const charged = typeof res.json.amountCents === 'number' ? `$${(res.json.amountCents / 100).toFixed(2)}` : amountLabel
+      setDone(`Charged ${charged}${last4 ? ` to the card ending ${last4}` : ''}. Receipt is on its way.`)
       onPaid()
     } else {
       setError((res.json.message as string) ?? 'Could not charge the saved card.')
@@ -103,12 +126,12 @@ export function ChargeCard({ bookingId, amountLabel, which, onPaid }: {
   }
 
   const openManual = async () => {
-    if (busy) return
+    if (busy || !valid) return
     if (!pubKey) { setError('Add NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY in Vercel to type cards at the desk.'); return }
     setBusy(true); setError(null)
-    const res = await authedPost('/api/billing/charge-card', { bookingId, which, mode: 'manual' })
+    const res = await authedPost('/api/billing/charge-card', { bookingId, amountCents, requestKey: requestKey.current, mode: 'manual' })
     setBusy(false)
-    if (res.ok && res.json.clientSecret) setManual({ secret: res.json.clientSecret as string })
+    if (res.ok && res.json.clientSecret) { openedFor.current = amountCents; setManual({ secret: res.json.clientSecret as string }) }
     else setError((res.json.message as string) ?? 'Could not start the charge.')
   }
 
@@ -138,10 +161,10 @@ export function ChargeCard({ bookingId, amountLabel, which, onPaid }: {
   return (
     <div style={{ marginTop: 10 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button className="sq-btn sq-btn-primary" style={{ padding: '7px 14px', fontSize: 12 }} disabled={busy} onClick={chargeSaved}>
-          {busy ? 'Working…' : 'Charge card on file'}
+        <button className="sq-btn sq-btn-primary" style={{ padding: '7px 14px', fontSize: 12 }} disabled={busy || !valid} onClick={chargeSaved}>
+          {busy ? 'Working…' : valid ? `Charge ${amountLabel} to card on file` : 'Enter an amount to charge'}
         </button>
-        <button className="sq-btn sq-btn-ghost" style={{ padding: '7px 14px', fontSize: 12 }} disabled={busy || !!manual} onClick={openManual}>
+        <button className="sq-btn sq-btn-ghost" style={{ padding: '7px 14px', fontSize: 12 }} disabled={busy || !!manual || !valid} onClick={openManual}>
           Type the card (phone order)
         </button>
       </div>

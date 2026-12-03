@@ -5,6 +5,7 @@
 // carts); saved cards stay local until Stripe arrives.
 
 import { agreementMatchesTime, type AgreementSnapshot } from '@/lib/rental-agreement'
+import { netPaid } from '@/lib/paid'
 import { tulsaInstant, tulsaDayHour } from '@/lib/tulsa-time'
 import { supabase, emit, isSupabaseConfigured } from '@/lib/supabase'
 import { notify } from '@/lib/notify-client'
@@ -207,12 +208,12 @@ async function myPendingChanges(): Promise<Map<string, NonNullable<MemberBooking
 export async function getMyBookings(): Promise<MemberBooking[]> {
   // RLS scopes this to the member's own account.
   const sets = [
-    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, lead_booking_id, awaiting_card_since, payments(amount_cents, status)',
-    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, lead_booking_id, payments(amount_cents, status)',
-    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, payments(amount_cents, status)',
-    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, payments(amount_cents, status)',
-    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, payments(amount_cents, status)',
-    'id, code, facility_id, title, during, price_cents, status, payments(amount_cents, status)',
+    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, lead_booking_id, awaiting_card_since, payments(amount_cents, status, refunds(amount_cents))',
+    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, lead_booking_id, payments(amount_cents, status, refunds(amount_cents))',
+    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, pay_token, card_last4, payments(amount_cents, status, refunds(amount_cents))',
+    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, approved_at, payments(amount_cents, status, refunds(amount_cents))',
+    'id, code, facility_id, title, during, price_cents, status, note, deposit_cents, payments(amount_cents, status, refunds(amount_cents))',
+    'id, code, facility_id, title, during, price_cents, status, payments(amount_cents, status, refunds(amount_cents))',
   ]
   interface Row {
     id: string; code: string; facility_id: string; title?: string; during: string
@@ -251,7 +252,7 @@ export async function getMyBookings(): Promise<MemberBooking[]> {
       startH: tulsaDayHour(from).hour,
       hours: (to.getTime() - from.getTime()) / 3600_000,
       priceCents: r.price_cents,
-      paidCents: (r.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0),
+      paidCents: netPaid(r.payments ?? []),
       depositCents: r.deposit_cents ?? null,
       status: r.status,
       approvedAt: 'approved_at' in r ? (r.approved_at ?? null) : undefined,
