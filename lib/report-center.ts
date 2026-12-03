@@ -4,6 +4,7 @@
 // result can be shown on screen, saved as CSV, or printed to PDF.
 
 import { supabase } from '@/lib/supabase'
+import { netPaid } from '@/lib/paid'
 import { formatCents, formatHour } from '@/lib/format'
 
 export type CellKind = 'text' | 'money' | 'number' | 'hours'
@@ -264,7 +265,7 @@ interface BookRow {
   payments: { amount_cents: number; status: string }[]
 }
 
-const BOOK_BASE = 'code, facility_id, client_name, title, during, status, price_cents, created_at, facilities:facility_id(name), staff:created_by(name), payments(amount_cents, status)'
+const BOOK_BASE = 'code, facility_id, client_name, title, during, status, price_cents, created_at, facilities:facility_id(name), staff:created_by(name), payments(amount_cents, status, refunds(amount_cents))'
 const BOOK_SETS = [
   `deposit_cents, package_id, addon_ids, run_by_staff_id, payout_cents, payout_paid_at, payout_method, ${BOOK_BASE}`,
   `deposit_cents, addon_ids, ${BOOK_BASE}`,
@@ -286,7 +287,7 @@ async function bookings(fromIso: string, toIso: string): Promise<BookRow[] | nul
 }
 
 function paidCents(b: BookRow): number {
-  return b.payments.filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  return netPaid(b.payments)
 }
 
 const outstanding: ReportDef = {
@@ -1363,7 +1364,7 @@ const projectedRevenue: ReportDef = {
     const [bookingsRes, mrr] = await Promise.all([
       supabase()
         .from('bookings')
-        .select('during, price_cents, status, payments(amount_cents, status)')
+        .select('during, price_cents, status, payments(amount_cents, status, refunds(amount_cents))')
         .in('status', ['confirmed', 'hold'])
         .limit(10000),
       currentMrrCents(),
@@ -1375,7 +1376,7 @@ const projectedRevenue: ReportDef = {
     }[]).flatMap((b) => {
       const range = parseRange(b.during)
       if (!range || range.from < startToday) return [] // already happened — that money lives in Outstanding
-      const paid = b.payments.filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+      const paid = netPaid(b.payments)
       const owed = Math.max(b.price_cents - paid, 0)
       if (owed <= 0) return []
       return [{ start: range.from, owed, hold: b.status === 'hold' }]

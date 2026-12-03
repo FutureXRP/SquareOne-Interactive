@@ -1,4 +1,5 @@
 import type Stripe from 'stripe'
+import { netPaid } from '@/lib/paid'
 import { submitAwaitingRequest } from '@/lib/server/card-gate'
 import { serviceDb, sendAndLog, stripe } from '@/lib/server/billing'
 import { bookingPayment, paymentOnCanceledAlert } from '@/lib/server/emails'
@@ -49,10 +50,10 @@ async function secureIfPaid(bookingId: string): Promise<void> {
   // Paying shows they meant it: a request still waiting on its card is
   // sent to our team now (0064) rather than stranded.
   await submitAwaitingRequest(bookingId).catch((e) => console.error('[record-payments] submit request', e))
-  const { data } = await db.from('bookings').select('status, deposit_cents, payments(amount_cents, status)').eq('id', bookingId).maybeSingle()
+  const { data } = await db.from('bookings').select('status, deposit_cents, payments(amount_cents, status, refunds(amount_cents))').eq('id', bookingId).maybeSingle()
   const r = data as { status: string; deposit_cents: number | null; payments: { amount_cents: number; status: string }[] } | null
   if (!r || r.status !== 'hold') return
-  const paid = (r.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  const paid = netPaid(r.payments ?? [])
   if (!isSecured(paid, r.deposit_cents)) return
   await db.from('bookings').update({ status: 'confirmed', hold_expires_at: null, hold_warned_at: null })
     .eq('id', bookingId).eq('status', 'hold')
@@ -202,6 +203,8 @@ export async function recordBookingIntent(pi: Stripe.PaymentIntent): Promise<boo
     amount_cents: amount,
     memo: `${b.title} · ${b.code}`,
     stripe_payment_intent_id: pi.id,
+    // A desk charge says who pressed the button (charge-card sets it).
+    ...(/^[0-9a-f-]{36}$/i.test(pi.metadata?.taken_by_staff ?? '') ? { taken_by: pi.metadata.taken_by_staff } : {}),
   })
   if (insErr?.code === '23505') return true // recorded once already
 

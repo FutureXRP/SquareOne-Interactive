@@ -65,7 +65,7 @@ export async function releaseUnfinishedRequests(now = Date.now()): Promise<numbe
   const db = serviceDb()
   const cutoff = new Date(now - CARD_HOLD_MINUTES * 60_000).toISOString()
   const { data, error } = await db.from('bookings')
-    .select('id, note, approved_at, payments(amount_cents, status)')
+    .select('id, note, approved_at, payments(amount_cents, status, refunds(amount_cents))')
     .eq('status', 'hold').is('lead_booking_id', null)
     .not('awaiting_card_since', 'is', null).lte('awaiting_card_since', cutoff)
     .limit(100)

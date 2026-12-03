@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { netPaid } from '@/lib/paid'
 import { createClient } from '@supabase/supabase-js'
 import { stripe, stripeConfigured, serviceDb } from '@/lib/server/billing'
 import { recordBookingIntent } from '@/lib/server/record-payments'
@@ -14,8 +15,11 @@ import { recordBookingIntent } from '@/lib/server/record-payments'
 //            must never — this route only mints the PaymentIntent the
 //            Elements form confirms.
 //
-// Amounts are computed here from the booking row. Staff choose deposit or
-// balance, never a number.
+// The amount is EXACTLY the one staff typed and confirmed (amountCents) —
+// never a default. A request without one is refused, and it can never be
+// more than the booking still owes. (Before, the button sent only
+// "deposit" or "balance", and a deposit that didn't match the booking's
+// stored deposit silently became a charge for the whole balance.)
 
 async function callerStaff(req: Request): Promise<{ id: string } | null> {
   const token = req.headers.get('authorization')?.replace(/^Bearer /, '')
@@ -43,9 +47,9 @@ interface BookingRow {
 }
 
 const COL_SETS = [
-  'id, code, title, price_cents, status, account_id, deposit_cents, card_customer_id, card_pm_id, payments(amount_cents, status)',
-  'id, code, title, price_cents, status, account_id, deposit_cents, payments(amount_cents, status)',
-  'id, code, title, price_cents, status, account_id, payments(amount_cents, status)',
+  'id, code, title, price_cents, status, account_id, deposit_cents, card_customer_id, card_pm_id, payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, price_cents, status, account_id, deposit_cents, payments(amount_cents, status, refunds(amount_cents))',
+  'id, code, title, price_cents, status, account_id, payments(amount_cents, status, refunds(amount_cents))',
 ]
 
 export async function POST(req: Request) {
@@ -53,9 +57,13 @@ export async function POST(req: Request) {
   const staff = await callerStaff(req)
   if (!staff) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
 
-  const { bookingId, which, mode } = (await req.json().catch(() => ({}))) as
-    { bookingId?: string; which?: 'deposit' | 'balance'; mode?: 'saved' | 'manual' }
+  const { bookingId, mode, amountCents, requestKey } = (await req.json().catch(() => ({}))) as
+    { bookingId?: string; mode?: 'saved' | 'manual'; amountCents?: number; requestKey?: string }
   if (!bookingId || !mode) return NextResponse.json({ error: 'bad_request' }, { status: 400 })
+  const asked = Math.round(Number(amountCents))
+  if (!Number.isFinite(asked) || asked < 50) {
+    return NextResponse.json({ error: 'no_amount', message: 'Enter the amount to charge first — nothing was charged.' }, { status: 400 })
+  }
 
   const db = serviceDb()
   let b: BookingRow | null = null
@@ -66,13 +74,19 @@ export async function POST(req: Request) {
   if (!b) return NextResponse.json({ error: 'not_found' }, { status: 404 })
   if (b.status === 'canceled') return NextResponse.json({ error: 'canceled', message: 'That booking is canceled.' }, { status: 409 })
 
-  const paid = (b.payments ?? []).filter((p) => p.status === 'paid').reduce((n, p) => n + p.amount_cents, 0)
+  const paid = netPaid(b.payments ?? [])
   const balance = Math.max(0, b.price_cents - paid)
   if (balance <= 0) return NextResponse.json({ error: 'already_paid', message: 'Already paid in full.' }, { status: 409 })
-  const depositDue = b.deposit_cents && b.deposit_cents > 0 ? Math.max(0, b.deposit_cents - paid) : 0
-  const amount = which === 'deposit' && depositDue > 0 ? Math.min(depositDue, balance) : balance
+  if (asked > balance) {
+    return NextResponse.json({ error: 'too_much', message: `That's more than the ${(balance / 100).toFixed(2)} still owed — nothing was charged.` }, { status: 409 })
+  }
+  const amount = asked
 
   const meta = { booking_id: b.id, account_id: b.account_id ?? '', kind: 'booking', taken_by_staff: staff.id }
+  // One click, one charge: a double click or a retry with the same key
+  // returns the first charge instead of making a second.
+  const idem = typeof requestKey === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(requestKey)
+    ? { idempotencyKey: `charge-${b.id}-${amount}-${mode}-${requestKey}` } : undefined
 
   try {
     const s = stripe()
@@ -114,7 +128,7 @@ export async function POST(req: Request) {
           confirm: true,
           description: `${b.title} — ${b.code}`,
           metadata: meta,
-        })
+        }, idem)
         await recordBookingIntent(pi)
         const card = pi.latest_charge && typeof pi.latest_charge !== 'string'
           ? pi.latest_charge.payment_method_details?.card?.last4 : undefined
@@ -140,7 +154,7 @@ export async function POST(req: Request) {
       payment_method_types: ['card'],
       description: `${b.title} — ${b.code} (phone order)`,
       metadata: meta,
-    })
+    }, idem)
     return NextResponse.json({ ok: true, clientSecret: pi.client_secret, amountCents: amount })
   } catch (e) {
     console.error('[charge-card]', e)

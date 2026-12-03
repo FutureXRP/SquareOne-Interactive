@@ -4,6 +4,7 @@
 // from here. Money is integer cents.
 
 import { bookingWaiversDue } from '@/lib/waivers-staff'
+import { netPaid } from '@/lib/paid'
 import { tulsaInstant, tulsaDayHour, tulsaToday } from '@/lib/tulsa-time'
 import { supabase, emit } from '@/lib/supabase'
 import { notify, notifyReport } from '@/lib/notify-client'
@@ -137,7 +138,7 @@ interface Row {
   payments: { amount_cents: number; method: string; status: string }[]
 }
 
-const SELECT = 'id, code, facility_id, account_id, title, client_name, during, status, price_cents, note, created_at, staff:created_by(name), payments(amount_cents, method, status)'
+const SELECT = 'id, code, facility_id, account_id, title, client_name, during, status, price_cents, note, created_at, staff:created_by(name), payments(amount_cents, method, status, refunds(amount_cents))'
 // deposit_cents arrives with migration 0009, the payout columns with 0023,
 // package_id with 0026 — fall back until each is run.
 const SELECT_SETS = [
@@ -179,7 +180,7 @@ function fromRow(r: Row): StaffBooking | null {
     hours,
     priceCents: r.price_cents,
     status: r.status,
-    paidCents: paid.reduce((n, p) => n + p.amount_cents, 0),
+    paidCents: netPaid(r.payments),
     payMethod: paid.length > 0 ? paid[paid.length - 1].method : null,
     takenBy: r.staff?.name ?? 'member',
     note: r.note ?? undefined,
@@ -764,12 +765,12 @@ export async function voidPayment(p: PaymentRow, staffId: string | null): Promis
   // secured any more — it goes back on the deposit clock as a hold.
   if (p.bookingId) {
     const { data: bk } = await sb.from('bookings')
-      .select('status, deposit_cents, created_by, payments(amount_cents, status)').eq('id', p.bookingId).maybeSingle()
+      .select('status, deposit_cents, created_by, payments(amount_cents, status, refunds(amount_cents))').eq('id', p.bookingId).maybeSingle()
     const row = bk as { status: string; deposit_cents: number | null; created_by: string | null; payments: { amount_cents: number; status: string }[] } | null
     // Only a customer's own booking goes back on the clock — one staff
     // booked as confirmed at the desk stays confirmed (that was their call).
     if (row && row.status === 'confirmed' && !row.created_by) {
-      const paidNow = row.payments.filter((x) => x.status === 'paid').reduce((n, x) => n + x.amount_cents, 0)
+      const paidNow = netPaid(row.payments)
       const floor = row.deposit_cents && row.deposit_cents > 0 ? row.deposit_cents : 1
       // Only when THIS payment was what secured it. A booking staff chose
       // to "Keep without deposit" was never secured by money, so voiding a
