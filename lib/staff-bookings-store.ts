@@ -283,21 +283,37 @@ export async function sendWithoutCard(id: string): Promise<boolean> {
 }
 
 export async function getStaffBookings(): Promise<StaffBooking[]> {
+  // The database hands back at most 1,000 rows per request. Read in pages
+  // so that, once there are more bookings than that (history, standing
+  // reservations booked months out), the newest ones are never cut off.
+  const PAGE = 1000
   for (const cols of SELECT_SETS) {
-    const { data, error } = await supabase().from('bookings').select(cols).order('during')
-    if (!error) return (data as unknown as Row[]).map(fromRow).filter((b): b is StaffBooking => b !== null)
+    const rows: Row[] = []
+    let failed = false
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase().from('bookings').select(cols)
+        .order('during').order('id').range(from, from + PAGE - 1)
+      if (error) { failed = true; break }
+      const page = (data ?? []) as unknown as Row[]
+      rows.push(...page)
+      if (page.length < PAGE) break
+    }
+    if (!failed) return rows.map(fromRow).filter((b): b is StaffBooking => b !== null)
   }
   throw new Error('bookings query failed')
 }
 
-export async function bookingsForDate(date: string): Promise<StaffBooking[]> {
+// One day's bookings. `withCompleted` keeps events that already happened
+// (the hourly job marks them completed ~2 hours after they end) — the
+// Board keeps the whole day visible; the desk queue wants only live ones.
+export async function bookingsForDate(date: string, o: { withCompleted?: boolean } = {}): Promise<StaffBooking[]> {
   const { fromIso, toIso } = localRange(date, 0, 24)
   for (const cols of SELECT_SETS) {
     const { data, error } = await supabase()
       .from('bookings')
       .select(cols)
       .overlaps('during', `[${fromIso},${toIso})`)
-      .in('status', ['hold', 'confirmed'])
+      .in('status', o.withCompleted ? ['hold', 'confirmed', 'completed'] : ['hold', 'confirmed'])
     if (!error) return (data as unknown as Row[]).map(fromRow).filter((b): b is StaffBooking => b !== null)
   }
   throw new Error('bookings query failed')

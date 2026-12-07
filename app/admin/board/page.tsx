@@ -15,7 +15,7 @@ export default function BoardPage() {
     if (!isSupabaseConfigured()) return
     let on = true
     const sync = () => {
-      bookingsForDate(isoDate(0)).then((b) => {
+      bookingsForDate(isoDate(0), { withCompleted: true }).then((b) => {
         // A package's extra rooms are part of their main booking, not more bookings.
         const leads = b.filter((x) => !x.leadBookingId)
         if (on) setCounts({ bookings: leads.length, holds: leads.filter((x) => x.status === 'hold').length })
