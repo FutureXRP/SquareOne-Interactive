@@ -25,7 +25,10 @@ function preset(kind: string): { from: string; to: string } {
     case '7': return { from: isoDay(back(7)), to: isoDay(today) }
     case '30': return { from: isoDay(back(30)), to: isoDay(today) }
     case '90': return { from: isoDay(back(90)), to: isoDay(today) }
-    case 'this-month': return { from: isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), to: isoDay(today) }
+    // The whole month — events later this month count toward it (money
+    // reports simply have nothing on days that haven't happened yet).
+    case 'this-month': return { from: isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), to: isoDay(new Date(now.getFullYear(), now.getMonth() + 1, 0)) }
+    case 'next-month': return { from: isoDay(new Date(now.getFullYear(), now.getMonth() + 1, 1)), to: isoDay(new Date(now.getFullYear(), now.getMonth() + 2, 0)) }
     case 'last-month': {
       const first = new Date(now.getFullYear(), now.getMonth() - 1, 1)
       const last = new Date(now.getFullYear(), now.getMonth(), 0)
@@ -43,6 +46,7 @@ const PRESETS: { key: string; label: string }[] = [
   { key: '30', label: 'Last 30 days' },
   { key: 'this-month', label: 'This month' },
   { key: 'last-month', label: 'Last month' },
+  { key: 'next-month', label: 'Next month' },
   { key: '90', label: 'Last 90 days' },
   { key: 'this-year', label: 'This year' },
   { key: 'last-year', label: 'Last year' },
@@ -76,6 +80,18 @@ export default function ReportLibraryPage() {
       .catch(() => setFailed(true))
       .finally(() => setLoading(false))
   }, [def, from, to])
+
+  // A link can open one report on a range: ?report=earned-vs-collected&range=this-month
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const id = q.get('report')
+    if (id && REPORTS.some((r) => r.id === id)) setReportId(id)
+    const range = q.get('range')
+    if (range && PRESETS.some((p) => p.key === range)) {
+      const p = preset(range)
+      setFrom(p.from); setTo(p.to); setActivePreset(range)
+    }
+  }, [])
 
   useEffect(() => { run() }, [run])
 

@@ -5,7 +5,7 @@ import { PageHero, HeroStat } from '@/components/admin/PageHero'
 import { card, INK, SUB, FAINT, LINE, BLUE } from '@/lib/theme'
 import { formatCents } from '@/lib/format'
 import { getReport, type ReportData } from '@/lib/reports-store'
-import { REPORTS } from '@/lib/report-center'
+import { REPORTS, REPORT_BY_ID, type ReportResult } from '@/lib/report-center'
 import { getRooms, roomLabel } from '@/lib/facilities-store'
 import { getPayments, BOOKINGS_EVENT, PAY_LABEL, type PaymentRow } from '@/lib/staff-bookings-store'
 import { isSupabaseConfigured } from '@/lib/supabase'
@@ -20,6 +20,9 @@ export default function ReportsPage() {
   const [range, setRange] = useState(7)
   const [data, setData] = useState<ReportData | null>(null)
   const [payments, setPayments] = useState<PaymentRow[]>([])
+  // Last, this, and next month: what each month's events were worth beside
+  // the event money that actually came in that month.
+  const [earned, setEarned] = useState<ReportResult | null>(null)
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return
@@ -30,6 +33,10 @@ export default function ReportsPage() {
         .catch(() => {})
     }
     sync()
+    const now = new Date()
+    const lo = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString()
+    const hi = new Date(now.getFullYear(), now.getMonth() + 2, 1).toISOString()
+    REPORT_BY_ID['earned-vs-collected']?.run(lo, hi).then((r) => { if (on) setEarned(r) }).catch(() => {})
     const timer = window.setInterval(sync, 60_000) // stays current while it's open
     window.addEventListener(BOOKINGS_EVENT, sync)
     return () => { on = false; window.clearInterval(timer); window.removeEventListener(BOOKINGS_EVENT, sync) }
@@ -74,6 +81,50 @@ export default function ReportsPage() {
           </button>
         ))}
       </div>
+
+      {/* Earned vs collected — prepaid parties skew "collected" toward the
+          month they paid; this shows each month's events where they happen. */}
+      {earned && earned.rows.length > 0 && (
+        <div className="sq-card" style={{ ...card, padding: '18px 22px', marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 4 }}>
+            <p style={{ fontSize: 13.5, fontWeight: 700, color: INK, margin: 0 }}>Event revenue — earned vs collected</p>
+            <Link href="/admin/reports/library?report=earned-vs-collected&range=this-year" style={{ fontSize: 12, fontWeight: 600, color: BLUE, textDecoration: 'none' }}>Full report by month →</Link>
+          </div>
+          <p style={{ fontSize: 12, color: SUB, margin: '0 0 12px', lineHeight: 1.5 }}>
+            <strong style={{ color: INK }}>Earned</strong> counts each event in the month it happens, at its price.{' '}
+            <strong style={{ color: INK }}>Collected</strong> is the room &amp; party money that came in that month — including deposits for later events. Memberships aren&rsquo;t in either.
+          </p>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+              <thead>
+                <tr style={{ borderBottom: `1.5px solid ${INK}` }}>
+                  {['Month', 'Events', 'Earned', 'Still owed', 'Collected', 'Of which for later events'].map((h, i) => (
+                    <th key={h} style={{ textAlign: i === 0 ? 'left' : 'right', padding: '6px 8px', fontSize: 10, fontWeight: 700, color: INK, textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {earned.rows.map((r) => (
+                  <tr key={String(r.month)} style={{ borderBottom: `1px solid ${LINE}` }}>
+                    <td style={{ padding: '8px', fontWeight: 700, color: INK }}>{r.month}</td>
+                    <td style={{ padding: '8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{r.events}</td>
+                    <td style={{ padding: '8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 800, color: INK }}>{formatCents(Number(r.earned))}</td>
+                    <td style={{ padding: '8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: Number(r.owed) > 0 ? '#b3261e' : FAINT }}>{formatCents(Number(r.owed))}</td>
+                    <td style={{ padding: '8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{formatCents(Number(r.collected))}</td>
+                    <td style={{ padding: '8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: SUB }}>{formatCents(Number(r.ahead))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p style={{ fontSize: 11.5, color: FAINT, margin: '10px 0 0' }}>
+            Event by event, with when each was paid:{' '}
+            <Link href="/admin/reports/library?report=event-revenue&range=this-month" style={{ color: BLUE, fontWeight: 600, textDecoration: 'none' }}>this month&rsquo;s events</Link>
+            {' · '}
+            <Link href="/admin/reports/library?report=event-revenue&range=last-month" style={{ color: BLUE, fontWeight: 600, textDecoration: 'none' }}>last month&rsquo;s</Link>
+          </p>
+        </div>
+      )}
 
       {/* Stat tiles */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 14, marginBottom: 16 }}>
