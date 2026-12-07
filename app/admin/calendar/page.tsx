@@ -66,7 +66,10 @@ export default function CalendarPage() {
     let on = true
     const sync = () => {
       Promise.all([getStaffBookings(), getActiveRooms()])
-        .then(([b, r]) => { if (on) { setBookings(b.filter((x) => x.status === 'hold' || x.status === 'confirmed')); setRooms(r) } })
+        // Completed bookings stay on the calendar as its history — the
+        // hourly job marks an event completed ~2 hours after it ends, and
+        // the calendar used to drop it then. Only canceled ones are left off.
+        .then(([b, r]) => { if (on) { setBookings(b.filter((x) => x.status === 'hold' || x.status === 'confirmed' || x.status === 'completed')); setRooms(r) } })
         .catch(() => {})
       // Tours and events for the month on screen, plus a margin either side.
       const from = isoOf(year, month, 1)
@@ -180,7 +183,7 @@ export default function CalendarPage() {
   return (
     <div className="sq-page" style={{ padding: '34px 40px 20px', maxWidth: 1180, margin: '0 auto' }}>
       <PageHero title="Calendar" sub="Bookings, tours, and scheduled events on one calendar — click a day to see it all, or to schedule a tour." chip={`${monthCount} this month`}>
-        <HeroStat label="On the books" value={String(bookings.length)} sub="holds + confirmed" />
+        <HeroStat label="On the books" value={String(bookings.filter((x) => x.status !== 'completed').length)} sub="holds + confirmed" />
       </PageHero>
 
       {/* Standing groups first — they're what the rest of the schedule fits around */}
@@ -224,9 +227,9 @@ export default function CalendarPage() {
                 {list.slice(0, Math.max(0, 2 - (eventsByDate.get(iso)?.length ?? 0))).map((b) => {
                   const room = roomLabel(b.roomId)
                   return (
-                    <span key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: SUB, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden' }}>
-                      <span style={{ width: 6, height: 6, borderRadius: 2, background: room.color, flexShrink: 0 }} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{formatHour(b.startH)} {room.name}</span>
+                    <span key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: b.status === 'completed' ? FAINT : SUB, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden' }}>
+                      <span style={{ width: 6, height: 6, borderRadius: 2, background: room.color, opacity: b.status === 'completed' ? 0.5 : 1, flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.status === 'completed' ? '✓ ' : ''}{formatHour(b.startH)} {room.name}</span>
                     </span>
                   )
                 })}
@@ -405,7 +408,9 @@ export default function CalendarPage() {
                 <span style={{ flex: 1, minWidth: 140, fontSize: 12.5, color: INK }}>
                   <strong>{room.name}</strong> · {b.client} <span style={{ color: FAINT }}>· {b.code}</span>
                 </span>
-                {b.status === 'hold'
+                {b.status === 'completed'
+                  ? <span style={{ fontSize: 10, fontWeight: 700, color: SUB, background: '#eef2f8', padding: '1px 8px', borderRadius: 999 }}>completed</span>
+                  : b.status === 'hold'
                   ? <span style={{ fontSize: 10, fontWeight: 700, color: '#b07818', background: '#faf0dc', padding: '1px 8px', borderRadius: 999 }}>hold</span>
                   : <span style={{ fontSize: 10, fontWeight: 700, color: GREEN, background: '#e5f2ea', padding: '1px 8px', borderRadius: 999 }}>confirmed</span>}
                 <span style={{ fontSize: 11.5, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: paidUp ? GREEN : SUB }}>

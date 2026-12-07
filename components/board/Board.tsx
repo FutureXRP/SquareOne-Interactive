@@ -105,7 +105,7 @@ export function Board() {
     if (!isSupabaseConfigured()) return
     let on = true
     const sync = () => {
-      Promise.all([getActiveRooms(), bookingsForDate(isoDate(0))]).then(([rooms, todays]) => {
+      Promise.all([getActiveRooms(), bookingsForDate(isoDate(0), { withCompleted: true })]).then(([rooms, todays]) => {
         if (!on) return
         setLanes(rooms.map((r) => ({ id: r.id, name: r.name, color: r.color })))
         setBlocks(todays.map((b) => ({
