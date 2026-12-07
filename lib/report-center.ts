@@ -91,7 +91,7 @@ const revenueSummary: ReportDef = {
   id: 'revenue-summary',
   name: 'Revenue summary',
   group: 'Money',
-  blurb: 'Total collected in the range, split by what earned it and how it was paid.',
+  blurb: 'Total collected in the range (the day money came in), split by what earned it. For what the range\'s events were worth, see Earned vs collected.',
   run: async (from, to) => {
     const rows = await payments(from, to)
     if (!rows) return EMPTY('Could not read payments.')
@@ -1353,6 +1353,210 @@ async function currentMrrCents(): Promise<{ cents: number; how: string }> {
   return { cents: rows.reduce((n, r) => n + (r.membership_plans?.price_cents ?? 0), 0), how: 'at list price — Stripe unavailable' }
 }
 
+// ── Earned vs collected ──────────────────────────────────────
+// "Collected" (Revenue summary, Daily close) counts money the day it came
+// in, so a party paid for months ahead lands in the month it was paid,
+// not the month it happened. These two reports count each event in the
+// month it takes place: what it was worth (earned), when its money
+// arrived, and what's still owed — beside what was actually collected.
+
+interface EarnRow {
+  code: string; client_name: string; title: string; during: string; status: string; price_cents: number
+  lead_booking_id?: string | null
+  facilities: { name: string } | null
+  payments: { amount_cents: number; status: string; created_at: string; refunds: { amount_cents: number }[] | null }[]
+}
+
+const EARN_BASE = 'code, client_name, title, during, status, price_cents, facilities:facility_id(name), payments(amount_cents, status, created_at, refunds(amount_cents))'
+
+// Bookings whose event STARTS in the range (an event is earned once, in
+// the month it begins), leaving out a package's extra rooms ($0, priced on
+// their main booking) and calendar room-holds ($0).
+async function eventsStarting(fromIso: string, toIso: string): Promise<EarnRow[] | null> {
+  // Widen the query a day each side; the start date is checked exactly below.
+  const lo = new Date(new Date(fromIso).getTime() - 86_400_000).toISOString()
+  const hi = new Date(new Date(toIso).getTime() + 86_400_000).toISOString()
+  for (const cols of [`lead_booking_id, ${EARN_BASE}`, EARN_BASE]) {
+    const { data, error } = await supabase().from('bookings').select(cols)
+      .overlaps('during', `[${lo},${hi})`).limit(10000)
+    if (error) continue
+    const from = new Date(fromIso).getTime()
+    const to = new Date(toIso).getTime()
+    return (data as unknown as EarnRow[]).filter((b) => {
+      const r = parseRange(b.during)
+      return !!r && r.from.getTime() >= from && r.from.getTime() < to && !b.lead_booking_id && b.price_cents > 0
+    })
+  }
+  return null
+}
+
+// A payment's money net of its refunds.
+function netPay(p: EarnRow['payments'][number]): number {
+  if (p.status !== 'paid') return 0
+  return Math.max(0, p.amount_cents - (p.refunds ?? []).reduce((n, r) => n + r.amount_cents, 0))
+}
+
+function monthKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function monthLabel(key: string): string {
+  const [y, m] = key.split('-').map(Number)
+  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+}
+
+const eventRevenue: ReportDef = {
+  id: 'event-revenue',
+  name: 'Event revenue (earned)',
+  group: 'Money',
+  blurb: 'Every event held in the range at what it was worth — and when its money came in (before, during, or after the range) — so prepaid parties count in the month they happen, not the month they paid.',
+  run: async (from, to) => {
+    const rows = await eventsStarting(from, to)
+    if (!rows) return EMPTY('Could not read bookings.')
+    const start = new Date(from).getTime()
+    const end = new Date(to).getTime()
+    const out = rows.map((b) => {
+      const r = parseRange(b.during)
+      let before = 0, during = 0, after = 0
+      for (const p of b.payments ?? []) {
+        const t = new Date(p.created_at).getTime()
+        const v = netPay(p)
+        if (t < start) before += v
+        else if (t < end) during += v
+        else after += v
+      }
+      const collected = before + during + after
+      const canceled = b.status === 'canceled'
+      return {
+        date: r ? localDate(r.from.toISOString()) : '—',
+        code: b.code,
+        client: b.client_name,
+        what: `${b.title} · ${b.facilities?.name ?? ''}`,
+        status: canceled ? 'canceled — kept what was paid' : b.status,
+        // A canceled event earns only what was kept (a non-refundable
+        // deposit), never its full price.
+        earned: canceled ? collected : b.price_cents,
+        before, during, after, collected,
+        owed: canceled ? 0 : Math.max(0, b.price_cents - collected),
+      }
+    })
+      .filter((x) => x.status.startsWith('canceled') ? x.collected > 0 : true)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    const sum = (k: 'earned' | 'before' | 'during' | 'after' | 'collected' | 'owed') => out.reduce((n, x) => n + x[k], 0)
+    const held = out.filter((x) => !x.status.startsWith('canceled'))
+    return {
+      columns: [
+        { key: 'date', label: 'Event date' },
+        { key: 'code', label: 'Booking' },
+        { key: 'client', label: 'Client' },
+        { key: 'what', label: 'What' },
+        { key: 'status', label: 'Status' },
+        { key: 'earned', label: 'Earned (event value)', kind: 'money' },
+        { key: 'before', label: 'Paid before range', kind: 'money' },
+        { key: 'during', label: 'Paid during range', kind: 'money' },
+        { key: 'after', label: 'Paid after range', kind: 'money' },
+        { key: 'owed', label: 'Still owed', kind: 'money' },
+      ],
+      rows: out,
+      summary: [
+        { label: 'Events', value: String(held.length) },
+        { label: 'Earned (events held)', value: formatCents(sum('earned')) },
+        { label: 'Paid in advance (before the range)', value: formatCents(sum('before')) },
+        { label: 'Paid during the range', value: formatCents(sum('during')) },
+        ...(sum('after') > 0 ? [{ label: 'Paid after the range', value: formatCents(sum('after')) }] : []),
+        { label: 'Still owed on these events', value: formatCents(sum('owed')) },
+      ],
+      note: 'Earned = the price of each event held in the range (canceled events count only money kept, such as a non-refundable deposit). Payments are counted net of refunds. Memberships are not included — see Revenue summary for all money collected.',
+    }
+  },
+}
+
+const earnedVsCollected: ReportDef = {
+  id: 'earned-vs-collected',
+  name: 'Earned vs collected by month',
+  group: 'Money',
+  blurb: 'Month by month: what that month\'s events were worth, next to the event money actually collected that month — and how much came in ahead for later events.',
+  run: async (from, to) => {
+    const [events, payRes, refundRes] = await Promise.all([
+      eventsStarting(from, to),
+      supabase().from('payments')
+        .select('amount_cents, created_at, bookings:booking_id(during, lead_booking_id)')
+        .eq('status', 'paid').not('booking_id', 'is', null)
+        .gte('created_at', from).lt('created_at', to).limit(10000),
+      supabase().from('refunds')
+        .select('amount_cents, created_at').not('booking_id', 'is', null)
+        .gte('created_at', from).lt('created_at', to).limit(10000),
+    ])
+    if (!events || payRes.error) return EMPTY('Could not read bookings and payments.')
+    const months = new Map<string, { events: number; earned: number; owed: number; collected: number; ahead: number; prepaid: number; refunded: number }>()
+    const row = (k: string) => {
+      let r = months.get(k)
+      if (!r) { r = { events: 0, earned: 0, owed: 0, collected: 0, ahead: 0, prepaid: 0, refunded: 0 }; months.set(k, r) }
+      return r
+    }
+    // Every month in the range gets a row, even a quiet one.
+    for (let d = new Date(from); d < new Date(to); d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) row(monthKey(d))
+
+    for (const b of events) {
+      const r = parseRange(b.during)
+      if (!r) continue
+      const k = monthKey(r.from)
+      const m = row(k)
+      const collected = (b.payments ?? []).reduce((n, p) => n + netPay(p), 0)
+      // Money for this month's events that arrived in an earlier month.
+      m.prepaid += (b.payments ?? []).filter((p) => monthKey(new Date(p.created_at)) < k).reduce((n, p) => n + netPay(p), 0)
+      if (b.status === 'canceled') { m.earned += collected; continue }
+      m.events += 1
+      m.earned += b.price_cents
+      m.owed += Math.max(0, b.price_cents - collected)
+    }
+    for (const p of (payRes.data ?? []) as unknown as { amount_cents: number; created_at: string; bookings: { during: string } | null }[]) {
+      const k = monthKey(new Date(p.created_at))
+      const m = row(k)
+      m.collected += p.amount_cents
+      const ev = p.bookings ? parseRange(p.bookings.during) : null
+      // Paid this month for an event in a later month.
+      if (ev && monthKey(ev.from) > k) m.ahead += p.amount_cents
+    }
+    for (const r of (refundRes.data ?? []) as { amount_cents: number; created_at: string }[]) {
+      row(monthKey(new Date(r.created_at))).refunded += r.amount_cents
+    }
+    const keys = [...months.keys()].sort()
+    const out = keys.map((k) => {
+      const m = months.get(k)!
+      return {
+        month: monthLabel(k),
+        events: m.events,
+        earned: m.earned,
+        prepaid: m.prepaid,
+        owed: m.owed,
+        collected: m.collected - m.refunded,
+        ahead: m.ahead,
+      }
+    })
+    const tot = (key: 'earned' | 'collected' | 'ahead' | 'owed' | 'prepaid') => out.reduce((n, x) => n + x[key], 0)
+    return {
+      columns: [
+        { key: 'month', label: 'Month' },
+        { key: 'events', label: 'Events held', kind: 'number' },
+        { key: 'earned', label: 'Earned (events held)', kind: 'money' },
+        { key: 'prepaid', label: '…paid in earlier months', kind: 'money' },
+        { key: 'owed', label: '…still owed', kind: 'money' },
+        { key: 'collected', label: 'Collected that month (net)', kind: 'money' },
+        { key: 'ahead', label: '…for later months\' events', kind: 'money' },
+      ],
+      rows: out,
+      summary: [
+        { label: 'Earned (events held)', value: formatCents(tot('earned')) },
+        { label: 'Event money collected (net)', value: formatCents(tot('collected')) },
+        { label: 'Collected ahead for later events', value: formatCents(tot('ahead')) },
+        { label: 'Still owed on events held', value: formatCents(tot('owed')) },
+      ],
+      note: 'Earned counts each event in the month it takes place, at its price (a canceled event counts only money kept). Collected counts room and party money the month it came in, less refunds made that month. Memberships are left out of both — Revenue summary has all money collected.',
+    }
+  },
+}
+
 const projectedRevenue: ReportDef = {
   id: 'projected-revenue',
   name: 'Projected revenue',
@@ -1429,13 +1633,15 @@ const projectedRevenue: ReportDef = {
 }
 
 export const REPORTS: ReportDef[] = [
-  revenueSummary, transactionRegister, refundsReport, byMethod, dailyClose, outstanding, projectedRevenue, cashBag,
+  revenueSummary, earnedVsCollected, eventRevenue, transactionRegister, refundsReport, byMethod, dailyClose, outstanding, projectedRevenue, cashBag,
   bookingsDetail, roomUtilization, peakDemand, packageSales, addonSales, cancellations,
   memberRoster, membershipChanges, planMix,
   attendanceDetail, attendanceDaily, memberFrequency, doorAudit,
   staffPayouts, timesheets, staffActivity,
   clientRoster, topCustomers, waiverCompliance, messagesLog,
 ]
+
+export const REPORT_BY_ID: Record<string, ReportDef> = Object.fromEntries(REPORTS.map((r) => [r.id, r]))
 
 export const REPORT_GROUPS = ['Money', 'Bookings & facility', 'Memberships', 'Attendance', 'Staff', 'People']
 
