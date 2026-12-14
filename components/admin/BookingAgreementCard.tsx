@@ -147,7 +147,7 @@ export function BookingAgreementCard({ b, agreement, canCharge, leadCode }: {
               {new Date(agreement.signedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
               {agreement.repName ? ` · countersigned by ${agreement.repName}` : ' · needs countersignature'}
               {agreement.source === 'uploaded' && <> · <span style={{ color: INK, fontWeight: 600 }}>signed outside the system (PDF uploaded)</span></>}
-              {agreementOutdated && <> · <span style={{ color: RED, fontWeight: 700 }}>out of date — the booking changed after signing; their booking page asks them to sign again</span></>}
+              {agreementOutdated && <> · <span style={{ color: FAINT }}>signed before the booking last changed — it still applies, no need to sign again</span></>}
               {' · '}<button onClick={async () => { const r = await openAgreementPdf(b.id); if (!r.ok) setUpMsg({ ok: false, text: r.message ?? 'Could not open it.' }) }}
                 style={{ font: 'inherit', color: BLUE, fontWeight: 600, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }}>Open PDF</button>
               {agreement.source !== 'uploaded' && <>{' · '}<Link href={`/admin/bookings/agreement/${b.id}`} style={{ color: BLUE, fontWeight: 600 }}>View / countersign</Link></>}

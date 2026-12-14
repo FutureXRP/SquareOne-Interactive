@@ -724,9 +724,6 @@ export function customerChangedAlert(b: BookingFacts, changes: CustomerChange[],
          ['Total', money(b.priceCents)],
          ['Paid so far', money(b.paidCents)],
        ])}
-       ${changes.some((c) => c.kind === 'moved' || c.kind === 'room') && o.agreementSigned === false
-         ? `<p style="margin:0 0 6px;">Their signed rental agreement still shows the old details — their booking page now asks them to sign the updated one.</p>`
-         : ''}
        <p style="margin:0;">Check the staff and anything else scheduled around this booking.</p>`,
       { label: 'Open bookings', href: siteLink('/admin/bookings') },
     ),

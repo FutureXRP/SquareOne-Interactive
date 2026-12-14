@@ -1189,9 +1189,10 @@ export default function AdminBookingsPage() {
                       const ag = agreements.get(b.leadBookingId ?? b.id)
                       const from = tulsaInstant(b.date, b.startH)
                       if (!ag) return <span style={{ color: RED }}>✗ no signed agreement</span>
+                      // Signed once is signed for good (no re-signing after changes).
                       return agreementMatchesTime(ag.snapshot, from, new Date(from.getTime() + b.hours * 3600_000))
                         ? <span style={{ color: GREEN }}>✓ agreement signed</span>
-                        : <span style={{ color: RED }}>✗ agreement out of date — needs signing again</span>
+                        : <span style={{ color: GREEN }}>✓ agreement signed <span style={{ color: FAINT, fontWeight: 500 }}>(before the last change)</span></span>
                     })()}
                     {agreements !== null && b.card !== undefined && <span style={{ color: FAINT }}> · </span>}
                     {b.card !== undefined && (b.card

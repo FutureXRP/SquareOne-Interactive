@@ -134,19 +134,11 @@ export async function bookingDoc(bookingId: string): Promise<BookingDoc | null> 
     balanceCents: Math.max(0, row.price_cents - paid),
     code: row.code,
   }
-  // The agreement is about a date, a time, and rooms. If any of those
-  // moved after signing, what they signed no longer describes the event.
-  // (The renter's own ticked spaces are a request, not the booking — the
-  // rooms compared are the ones the booking held when they signed.)
-  const signedRooms = a?.snapshot?.bookedRooms
-  const sameRooms = !signedRooms
-    || (signedRooms.length === bookedRooms.length && bookedRooms.every((r) => signedRooms.includes(r)))
-  const agreementStale = !!a && (
-    a.snapshot?.eventDate !== snapshot.eventDate
-    || a.snapshot?.timeFrom !== snapshot.timeFrom
-    || a.snapshot?.timeTo !== snapshot.timeTo
-    || !sameRooms
-  )
+  // A rental agreement is signed ONCE. Changing the date, time, or rooms
+  // afterward never asks the renter to sign again — the signed agreement
+  // still applies (its terms don't depend on the date). The field stays so
+  // older callers keep compiling; it is always false.
+  const agreementStale = false
 
   return {
     id: row.id,
