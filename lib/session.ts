@@ -4,7 +4,7 @@
 // already listens for. The shopping cart stays device-local (normal for
 // carts); saved cards stay local until Stripe arrives.
 
-import { agreementMatchesTime, type AgreementSnapshot } from '@/lib/rental-agreement'
+import { type AgreementSnapshot } from '@/lib/rental-agreement'
 import { netPaid } from '@/lib/paid'
 import { tulsaInstant, tulsaDayHour } from '@/lib/tulsa-time'
 import { supabase, emit, isSupabaseConfigured } from '@/lib/supabase'
@@ -261,8 +261,8 @@ export async function getMyBookings(): Promise<MemberBooking[]> {
       cardOnFile: 'card_last4' in r ? !!r.card_last4 : undefined,
       pendingChange: pending.get(r.id) ?? null,
       awaitingCard: r.status === 'hold' && !!r.awaiting_card_since,
-      // Signed AND still describing this date and time.
-      agreementSigned: signedSnaps ? (signedSnaps.has(r.id) && agreementMatchesTime(signedSnaps.get(r.id), from, to)) : undefined,
+      // Signed once is signed for good — a later change doesn't undo it.
+      agreementSigned: signedSnaps ? signedSnaps.has(r.id) : undefined,
     }]
   })
 }
